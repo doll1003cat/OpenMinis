@@ -20,6 +20,7 @@ import com.openminis.app.provider.thinking.ThinkingResolveContext
 import com.openminis.app.provider.thinking.EffortRejectionMemory
 import com.openminis.app.provider.thinking.ThinkingRuleResolver
 import com.openminis.app.provider.LLMProvider
+import com.openminis.app.provider.StablePrefixIdHeader
 import com.openminis.app.provider.applyUserAgentOverride
 import com.openminis.app.provider.safeOptString
 import kotlinx.coroutines.CancellationException
@@ -735,6 +736,18 @@ class OpenAIProvider private constructor(
      */
     @Volatile
     var stablePrefixEnabled: Boolean = false
+
+    /**
+     * [T-hunyuan-stable-prefix-id] The single source of truth for whether this
+     * provider emits the stable-prefix fields. It ANDs the opt-in flag with the
+     * provider's ACTUAL base path (not the instance's configured URL — those
+     * differ for OpenRouter/Copilot/xAI which hardcode their base), and excludes
+     * Azure. Body (`prompt_cache_key`) and headers both read this, so they can
+     * never disagree about which host they are talking to.
+     */
+    private val stablePrefixActive: Boolean
+        get() = stablePrefixEnabled && !isAzure && !isCodexOAuth &&
+            StablePrefixIdHeader.matches(basePath)
 
     /**
      * Absolute-path endpoint override. When set (must start with "/"), it
@@ -3641,6 +3654,8 @@ class OpenAIProvider private constructor(
         // [T-android-model-use-passthrough-mode] Per-call chat header overrides,
         // applied AFTER the ctor extraHeaders → same-name REPLACE over any
         // default (incl. Authorization/Content-Type). Empty on normal calls.
+        // Deliberately after the stable-prefix headers: a passthrough caller
+        // that names X-Conversation-ID/X-Session-ID is an explicit override.
         for ((key, value) in chatExtraHeaders) {
             builder.header(key, value)
         }
@@ -3698,12 +3713,16 @@ class OpenAIProvider private constructor(
         for ((key, value) in com.openminis.app.provider.OpenCodeSessionHeader.headersFor(requestUrl, sessionId)) {
             header(key, value)
         }
-        if (stablePrefixEnabled) {
-            for ((key, value) in com.openminis.app.provider.StablePrefixIdHeader.headersFor(requestUrl, sessionId)) {
+        modelOverrides?.customHeaders?.let { headers -> for ((key, value) in headers) header(key, value) }
+        // [T-hunyuan-stable-prefix-id] Emit AFTER user customHeaders so a
+        // same-name override cannot silently desync the body key from the
+        // header (H6). Gate uses the provider's actual basePath (single source
+        // of truth with body) rather than the request URL.
+        if (stablePrefixActive) {
+            for ((key, value) in StablePrefixIdHeader.headersFor(basePath, sessionId)) {
                 header(key, value)
             }
         }
-        modelOverrides?.customHeaders?.let { headers -> for ((key, value) in headers) header(key, value) }
         return this
     }
 
@@ -4656,23 +4675,24 @@ class OpenAIProvider private constructor(
             responsesOptIn = responsesOptIn,
         ) || PromptCacheKeys.azureShares(isAzure, model.id) ||
             // [T-hunyuan-stable-prefix-id] Opted-in WorkBuddy gateways always
-            // send the key (session-anchored, see promptCacheKey). Other hosts
-            // keep the default allowlist behaviour unchanged.
-            stablePrefixEnabled
+            // send the key. Uses the same stablePrefixActive as the headers,
+            // so body and header can never disagree about the host.
+            stablePrefixActive
 
     /** [FIX-261029-10] Model + system prompt on Azure GPT-5.6+ / GPT-6, else per conversation. */
     private fun promptCacheKey(messages: List<LLMMessage>, systemPrompt: String?): String =
-        if (PromptCacheKeys.azureShares(isAzure, model.id)) PromptCacheKeys.azureSharedKey(model.id, systemPrompt)
-        else if (stablePrefixEnabled) {
+        if (stablePrefixActive) {
             // [T-hunyuan-stable-prefix-id] Bind the key to the conversation
             // entity, not the first user message. Compaction rewrites the
             // first message and would otherwise flip the key; the persisted
             // session UUID does not. Use the SAME value as X-Conversation-ID
             // so the body hint and the header agree. Fall back to the old
             // derivation only if no persisted id exists yet (draft/one-off).
-            val sid = com.openminis.app.provider.StablePrefixIdHeader.value(sessionId)
-            if (sid != null) sid else derivePromptCacheKey(messages)
-        } else derivePromptCacheKey(messages)
+            // stablePrefixActive excludes Azure, so this cannot collide with
+            // the azureSharedKey branch below.
+            StablePrefixIdHeader.value(sessionId) ?: derivePromptCacheKey(messages)
+        } else if (PromptCacheKeys.azureShares(isAzure, model.id)) PromptCacheKeys.azureSharedKey(model.id, systemPrompt)
+        else derivePromptCacheKey(messages)
 
     private fun derivePromptCacheKey(messages: List<LLMMessage>): String {
         for (msg in messages) {

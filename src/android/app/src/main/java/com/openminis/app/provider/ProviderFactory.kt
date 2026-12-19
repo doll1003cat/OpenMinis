@@ -322,11 +322,14 @@ object ProviderFactory {
         // Set here rather than per-branch so every OpenAI-compatible path is
         // covered by one line.
         (provider as? OpenAIProvider)?.sessionId = sessionId
-        // [T-hunyuan-stable-prefix-id] Opt in ONLY for WorkBuddy reverse-proxy
-        // gateways. Every other provider keeps the default (no stable-prefix
-        // headers, old prompt_cache_key behaviour) byte for byte.
-        (provider as? OpenAIProvider)?.stablePrefixEnabled =
-            sessionId != null && com.openminis.app.provider.StablePrefixIdHeader.matches(instance.effectiveBaseURL)
+        // [T-hunyuan-stable-prefix-id] Opt in at the provider level. The
+        // provider makes the FINAL decision in `stablePrefixActive` using its
+        // OWN basePath (the URL it actually dials), not the instance's
+        // configured URL — those differ for OpenRouter/Copilot/xAI which
+        // hardcode their base, so a workers.dev customBaseURL on such an
+        // instance can never leak the id to the wrong host (B2). Every other
+        // provider resolves to inactive and stays byte-for-byte unchanged.
+        (provider as? OpenAIProvider)?.stablePrefixEnabled = sessionId != null
         // [T-android-model-custom-params] Per-model request tuning. Set here,
         // beside the other post-construction wiring, so every OpenAI-compatible
         // branch is covered by one line. `takeIf { !it.isEmpty }` keeps the

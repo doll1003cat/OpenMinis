@@ -55,13 +55,19 @@ object StablePrefixIdHeader {
      * The stable prefix id: the persisted conversation UUID in 32-hex form
      * (dashes removed), matching the shape upstream conversation headers use.
      *
-     * Returns null for a missing or draft (`__new__…`) id — a wrong-but-present
-     * value would silently poison the upstream cache, so no value is better
-     * than an unstable one.
+     * Returns null for a missing, draft (`__new__…`) or malformed id — a
+     * wrong-but-present value would silently poison the upstream cache, so no
+     * value is better than an unstable one. Accepts both the canonical
+     * 8-4-4-4-12 UUID and an already-stripped 32-hex value (e.g. restored
+     * sessions); anything else is rejected (H7).
      */
+    private val UUID_RE = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    private val HEX32_RE = Regex("^[0-9a-fA-F]{32}$")
+
     fun value(sessionId: String?): String? {
         val id = sessionId?.trim().orEmpty()
         if (id.isEmpty() || id.startsWith("__")) return null
+        if (!UUID_RE.matches(id) && !HEX32_RE.matches(id)) return null
         return id.replace("-", "").lowercase()
     }
 

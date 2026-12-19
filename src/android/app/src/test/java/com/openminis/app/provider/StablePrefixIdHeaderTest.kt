@@ -81,4 +81,46 @@ class StablePrefixIdHeaderTest {
     fun `no headers for draft id even on a matched host`() {
         assertTrue(StablePrefixIdHeader.headersFor("https://wb-gateway.bug177155.workers.dev/v1", "__new__x").isEmpty())
     }
+
+    // ── Red-team regressions ────────────────────────────────────────────────
+
+    @Test
+    fun `bare gateway domain is matched, not only subdomains`() {
+        assertTrue(StablePrefixIdHeader.matches("https://bug177155.workers.dev/v1"))
+        assertTrue(StablePrefixIdHeader.matches("https://markyuan444.workers.dev"))
+    }
+
+    @Test
+    fun `openrouter and other fixed-base providers never match (B2)`() {
+        for (url in listOf(
+            "https://openrouter.ai/api/v1",
+            "https://api.x.ai/v1",
+            "https://api.githubcopilot.com/v1",
+        )) assertFalse("fixed-base provider must not match: $url", StablePrefixIdHeader.matches(url))
+    }
+
+    @Test
+    fun `userinfo spoof does not match (L1)`() {
+        assertFalse(StablePrefixIdHeader.matches("https://bug177155.workers.dev@evil.com/v1"))
+        assertFalse(StablePrefixIdHeader.matches("https://evil.com@bug177155.workers.dev/v1"))
+    }
+
+    @Test
+    fun `malformed ids emit no value (H7)`() {
+        assertEquals(null, StablePrefixIdHeader.value("not-a-uuid"))
+        assertEquals(null, StablePrefixIdHeader.value("3f2a1c7e9b044d558e210a7c6f5b3d1")) // 31 hex
+        assertEquals(null, StablePrefixIdHeader.value("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"))
+    }
+
+    @Test
+    fun `already stripped 32-hex is accepted`() {
+        assertEquals("3f2a1c7e9b044d558e210a7c6f5b3d19", StablePrefixIdHeader.value("3f2a1c7e9b044d558e210a7c6f5b3d19"))
+    }
+
+    @Test
+    fun `header value equals body key source for a valid id`() {
+        // Both body prompt_cache_key and the headers read value(sessionId).
+        val h = StablePrefixIdHeader.headersFor("https://bug177155.workers.dev/v1", SID)
+        assertEquals(StablePrefixIdHeader.value(SID), h[StablePrefixIdHeader.CONVERSATION_ID])
+    }
 }
